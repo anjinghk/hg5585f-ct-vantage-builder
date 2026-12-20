@@ -37,8 +37,28 @@ jobs:
 
       - name: Free build space
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          set -euxo pipefail
+          echo "Before cleanup:"
+          df -h /
+
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL \
+            /opt/hostedtoolcache/go \
+            /opt/hostedtoolcache/Ruby \
+            /opt/hostedtoolcache/PyPy \
+            /opt/hostedtoolcache/Python \
+            /usr/local/share/boost
+
+          sudo docker system prune -a -f --volumes || true
           sudo apt-get clean
+          sudo rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
+
+          echo "After cleanup:"
+          df -h /
 
       - name: Install build dependencies
         env:
@@ -47,7 +67,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             asciidoc autoconf automake autopoint binutils bison build-essential \
-            bzip2 ccache clang cmake cpio curl device-tree-compiler flex gawk \
+            bzip2 clang cmake cpio curl device-tree-compiler flex gawk \
             gettext git g++-multilib gcc-multilib gperf help2man intltool \
             libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev \
             libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev \
@@ -55,6 +75,8 @@ jobs:
             python3 python3-docutils python3-pip python3-ply python3-pyelftools \
             qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo \
             uglifyjs unzip wget xmlto xxd zlib1g-dev zstd
+          sudo apt-get clean
+          sudo rm -rf /var/lib/apt/lists/*
 
       - name: Cache downloads
         uses: actions/cache@v4
@@ -67,8 +89,12 @@ jobs:
       - name: Install feeds
         working-directory: ponwrt
         run: |
+          set -euo pipefail
           ./scripts/feeds update -a
           ./scripts/feeds install -a
+
+          # Feed metadata Git checkouts are not needed after package installation.
+          find feeds -maxdepth 3 -type d -name .git -prune -exec rm -rf {} +
 
       - name: Add Vantage theme
         run: |
@@ -79,6 +105,7 @@ jobs:
           mkdir -p ponwrt/package/luci-theme-vantage
           cp -a /tmp/luci-theme-vantage/luci-theme-vantage/. \
             ponwrt/package/luci-theme-vantage/
+          rm -rf /tmp/luci-theme-vantage
 
       - name: Overlay custom files
         run: |
@@ -86,26 +113,48 @@ jobs:
           cp -a builder/files/. ponwrt/files/
           chmod +x ponwrt/files/etc/uci-defaults/*
 
-      - name: Configure AN7581
+      - name: Configure AN7581 for HG5585F CT only
         working-directory: ponwrt
         run: |
           set -euo pipefail
-          printf 'CONFIG_DEVEL=y\nCONFIG_CCACHE=y\n' > .config.ci
+
           ./scripts/kconfig.pl + + \
             configs/an7581.config \
-            configs/release.config \
-            .config.ci > .config
-          echo 'CONFIG_PACKAGE_luci-theme-vantage=y' >> .config
-          make defconfig
-          grep -q '^CONFIG_PACKAGE_luci-theme-vantage=y$' .config
+            configs/release.config > .config
 
-      - name: Cache compiler output
-        uses: actions/cache@v4
-        with:
-          path: ponwrt/.ccache
-          key: ponwrt-ccache-an7581-${{ github.sha }}
-          restore-keys: |
-            ponwrt-ccache-an7581-
+          echo 'CONFIG_PACKAGE_luci-theme-vantage=y' >> .config
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          keep = 'fiberhome_hg5585f-ct'
+          path = Path('.config')
+          lines = path.read_text().splitlines()
+          out = []
+
+          for line in lines:
+              prefix = 'CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_'
+              if line.startswith(prefix) and line.endswith('=y'):
+                  device = line[len(prefix):].split('=', 1)[0]
+                  if device != keep:
+                      out.append(f'# {prefix}{device} is not set')
+                      continue
+              out.append(line)
+
+          path.write_text('\n'.join(out) + '\n')
+          PY
+
+          make defconfig
+
+          grep -q '^CONFIG_PACKAGE_luci-theme-vantage=y$' .config
+          grep -q '^CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_fiberhome_hg5585f-ct=y$' .config
+
+          enabled_devices="$(grep -E '^CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_[^=]+=y$' .config || true)"
+          echo "$enabled_devices"
+          test "$(printf '%s\n' "$enabled_devices" | grep -c '^CONFIG_TARGET_DEVICE_')" -eq 1
+
+          echo "Disk after configure:"
+          df -h /
 
       - name: Download sources
         working-directory: ponwrt
@@ -113,7 +162,13 @@ jobs:
 
       - name: Build firmware
         working-directory: ponwrt
-        run: make -j"$(nproc)"
+        run: |
+          set -euo pipefail
+          echo "Disk before build:"
+          df -h /
+          make -j"$(nproc)"
+          echo "Disk after build:"
+          df -h /
 
       - name: Collect HG5585F CT images
         run: |
