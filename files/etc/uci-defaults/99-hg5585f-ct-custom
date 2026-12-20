@@ -1,0 +1,17 @@
+#!/bin/sh
+
+# China timezone.
+if [ -f /etc/config/system ]; then
+	uci -q set system.@system[0].zonename='Asia/Shanghai'
+	uci -q set system.@system[0].timezone='CST-8'
+	uci -q commit system
+fi
+
+# Default LuCI theme.
+if [ -f /etc/config/luci ]; then
+	uci -q get luci.main >/dev/null 2>&1 || uci -q set luci.main=core
+	uci -q set luci.main.mediaurlbase='/luci-static/vantage'
+	uci -q commit luci
+fi
+
+exit 0
