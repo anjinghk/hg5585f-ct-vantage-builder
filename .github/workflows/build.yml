@@ -1,0 +1,148 @@
+name: Build HG5585F CT Vantage
+
+on:
+  workflow_dispatch:
+    inputs:
+      upstream_ref:
+        description: PonWrt upstream branch or tag
+        required: true
+        default: master
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hg5585f-ct-vantage
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build PonWrt for HG5585F CT
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout builder repository
+        uses: actions/checkout@v4
+        with:
+          path: builder
+
+      - name: Checkout PonWrt source
+        uses: actions/checkout@v4
+        with:
+          repository: pbs05/ponwrt
+          ref: ${{ inputs.upstream_ref }}
+          path: ponwrt
+
+      - name: Free build space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          sudo apt-get clean
+
+      - name: Install build dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache clang cmake cpio curl device-tree-compiler flex gawk \
+            gettext git g++-multilib gcc-multilib gperf help2man intltool \
+            libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev \
+            libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev \
+            libtool libyaml-dev lld llvm ninja-build p7zip-full patch pkgconf \
+            python3 python3-docutils python3-pip python3-ply python3-pyelftools \
+            qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo \
+            uglifyjs unzip wget xmlto xxd zlib1g-dev zstd
+
+      - name: Cache downloads
+        uses: actions/cache@v4
+        with:
+          path: ponwrt/dl
+          key: ponwrt-dl-an7581-${{ hashFiles('ponwrt/feeds.conf.default', 'ponwrt/configs/*.config') }}
+          restore-keys: |
+            ponwrt-dl-an7581-
+
+      - name: Install feeds
+        working-directory: ponwrt
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Add Vantage theme
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/luci-theme-vantage
+          git clone --depth 1 https://github.com/anothaDev/luci-theme-vantage.git \
+            /tmp/luci-theme-vantage
+          mkdir -p ponwrt/package/luci-theme-vantage
+          cp -a /tmp/luci-theme-vantage/luci-theme-vantage/. \
+            ponwrt/package/luci-theme-vantage/
+
+      - name: Overlay custom files
+        run: |
+          set -euo pipefail
+          cp -a builder/files/. ponwrt/files/
+          chmod +x ponwrt/files/etc/uci-defaults/*
+
+      - name: Configure AN7581
+        working-directory: ponwrt
+        run: |
+          set -euo pipefail
+          printf 'CONFIG_DEVEL=y\nCONFIG_CCACHE=y\n' > .config.ci
+          ./scripts/kconfig.pl + + \
+            configs/an7581.config \
+            configs/release.config \
+            .config.ci > .config
+          echo 'CONFIG_PACKAGE_luci-theme-vantage=y' >> .config
+          make defconfig
+          grep -q '^CONFIG_PACKAGE_luci-theme-vantage=y$' .config
+
+      - name: Cache compiler output
+        uses: actions/cache@v4
+        with:
+          path: ponwrt/.ccache
+          key: ponwrt-ccache-an7581-${{ github.sha }}
+          restore-keys: |
+            ponwrt-ccache-an7581-
+
+      - name: Download sources
+        working-directory: ponwrt
+        run: make download -j"$(nproc)"
+
+      - name: Build firmware
+        working-directory: ponwrt
+        run: make -j"$(nproc)"
+
+      - name: Collect HG5585F CT images
+        run: |
+          set -euo pipefail
+          mkdir -p firmware
+          found=0
+
+          for f in ponwrt/bin/targets/airoha/an7581/*fiberhome_hg5585f-ct*.itb; do
+            [ -e "$f" ] || continue
+            case "$(basename "$f")" in
+              *usb-sfp*) continue ;;
+            esac
+            cp "$f" firmware/
+            found=1
+          done
+
+          if [ "$found" -ne 1 ]; then
+            echo "No standard HG5585F CT image found." >&2
+            ls -la ponwrt/bin/targets/airoha/an7581 || true
+            exit 1
+          fi
+
+          (cd firmware && sha256sum *.itb > sha256sums.txt)
+          ls -lh firmware
+
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: hg5585f-ct-vantage-firmware
+          path: firmware/*
+          if-no-files-found: error
+          retention-days: 14
