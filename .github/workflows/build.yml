@@ -91,6 +91,15 @@ jobs:
         run: |
           set -euo pipefail
           ./scripts/feeds update -a
+
+          # immortalwrt/packages removed lang/rust on 2026-12-20, but
+          # airoha-ponctl/airoha-pon-daemons still include its rust-package.mk.
+          # Restore the last compatible Rust feed files before collecting metadata.
+          rust_feed_sha=54a8cd9fc5496dc330ee8c080c486e6cb498d229
+          git -C feeds/packages fetch --depth 1 origin "$rust_feed_sha"
+          git -C feeds/packages checkout "$rust_feed_sha" -- lang/rust
+          test -f feeds/packages/lang/rust/rust-package.mk
+
           ./scripts/feeds install -a
 
           # Feed metadata Git checkouts are not needed after package installation.
@@ -169,6 +178,15 @@ jobs:
           make -j"$(nproc)"
           echo "Disk after build:"
           df -h /
+
+      - name: Upload package build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hg5585f-build-logs
+          path: ponwrt/logs/
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Collect HG5585F CT images
         run: |
