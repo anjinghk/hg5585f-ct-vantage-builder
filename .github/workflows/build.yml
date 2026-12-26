@@ -90,16 +90,26 @@ jobs:
         working-directory: ponwrt
         run: |
           set -euo pipefail
+
+          # immortalwrt/packages removed lang/rust after this revision, while
+          # pbs05 userspace packages still include its rust-package.mk. Pin the
+          # feed before update so package metadata, install and build agree.
+          python3 - <<'PYFEED'
+          from pathlib import Path
+          path = Path("feeds.conf.default")
+          pin = "b772122b36b088ac7fcd157201d79b0e9c1c83b8"
+          lines = []
+          for line in path.read_text().splitlines():
+              if line.startswith("src-git packages "):
+                  url = line.split()[2].split("^", 1)[0]
+                  line = f"src-git packages {url}^{pin}"
+              lines.append(line)
+          path.write_text("\n".join(lines) + "\n")
+          PYFEED
+
+          grep '^src-git packages ' feeds.conf.default
           ./scripts/feeds update -a
-
-          # immortalwrt/packages removed lang/rust on 2026-12-20, but
-          # airoha-ponctl/airoha-pon-daemons still include its rust-package.mk.
-          # Restore the last compatible Rust feed files before collecting metadata.
-          rust_feed_sha=54a8cd9fc5496dc330ee8c080c486e6cb498d229
-          git -C feeds/packages fetch --depth 1 origin "$rust_feed_sha"
-          git -C feeds/packages checkout "$rust_feed_sha" -- lang/rust
           test -f feeds/packages/lang/rust/rust-package.mk
-
           ./scripts/feeds install -a
 
           # Feed metadata Git checkouts are not needed after package installation.
